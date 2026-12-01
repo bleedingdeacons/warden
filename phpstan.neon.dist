@@ -1,0 +1,24 @@
+# Committed PHPStan config.
+#
+# phpstan.neon (no .dist) is gitignored and, if present, overrides this
+# file entirely — keep personal tweaks there. This .dist is what CI uses.
+
+includes:
+    - vendor/szepeviktor/phpstan-wordpress/extension.neon
+
+parameters:
+    level: 8
+    # Analyse across the supported range — 8.4 is the floor, 8.5 the
+    # ceiling CI also runs. A single pin proves one end only.
+    phpVersion:
+        min: 80400
+        max: 80500
+    # PHPDoc informs types but does not prove conditions: keys arrive from
+    # HTTP headers and $_POST, which no annotation can guarantee.
+    treatPhpDocTypesAsCertain: false
+    paths:
+        - src
+    excludePaths:
+        - tests
+    bootstrapFiles:
+        - vendor/autoload.php
