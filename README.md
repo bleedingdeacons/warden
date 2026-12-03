@@ -25,6 +25,7 @@ It exists because all three carried their own copy of this code, and the copies 
 | `FailureThrottle` | *From 1.1.* Bounds the Argon2id work one address can make a server do with wrong keys: counts failures per `REMOTE_ADDR` in a fixed window (20 per 15 minutes by default), in transients, and says when to refuse before verifying. Integrity's `PreAuthThrottle`, made general. |
 | `SingleKey\SingleKey` | One key guarding one endpoint: `generate()` (shown once, stored as a hash), `revoke()`, `verify()`. With no key issued, everything is refused. |
 | `SingleKey\SingleKeyStorage` | The interface a consumer's settings class implements to keep that key's hash, display prefix and creation time — in its own row, so adopting Warden moves no data. |
+| `SingleKey\KeyLifetime` | *From 1.2.* How long a single key stays valid after it is issued: 3 months by default, any number of months up to 120, or never (`0`). Applied to the key's stored creation time when checked, so changing it moves the expiry of the key already issued. |
 | `SingleKey\SingleKeyAdminSection` | The key panel for a consumer's own admin page: which key is live, the new key shown once, Generate / Regenerate / Revoke. `register()` hooks its `admin-post.php` handlers; `render()` prints it. |
 
 What it deliberately does **not** ship: key tables, permissions, rate limits on callers that hold a key, IP allowlists, audit logging, or logging of any kind. (`FailureThrottle` limits only *failed* checks — the work a stranger can cause — and leaves logging to the consumer: `penalise()` says which failure shut a client out, so that can be logged once.) A consumer with several keys of different reach — Integrity — keeps its own table and uses `KeyFormat`, `KeyHasher` and `KeyVerifier` directly. Warden returns verdicts; the consumer decides what to log.
@@ -85,6 +86,25 @@ if (!$key->verify(PresentedKey::fromRequest($request))) {
 ```
 
 `retryAfter()` gives the seconds until the window turns, for a `Retry-After` header. A consumer that may load alongside Warden 1.0 checks `class_exists(FailureThrottle::class)` first — see [Versions](#versions).
+
+### Key lifetime (1.2)
+
+```php
+use Warden\SingleKey\KeyLifetime;
+
+$lifetime = new KeyLifetime($settings->keyLifetimeMonths());   // 3 by default; 0 never expires
+
+// Verify first: the Argon2id cost stays the same whether or not the key has
+// expired, and only someone holding the key learns that it expired.
+if ($key->verify($presented)) {
+    if ($lifetime->hasExpired($key->createdAt())) {
+        return new WP_Error('key_expired', 'This API key has expired.', ['status' => 401]);
+    }
+    return true;
+}
+```
+
+`expiresAt($key->createdAt())` gives the expiry, `"Y-m-d H:i:s"` UTC, for the admin screen; `''` when keys never expire. It is a class of its own rather than a new parameter on `SingleKey`, so a consumer that may load alongside an older Warden checks `class_exists(KeyLifetime::class)` and knows whether expiry is enforced — see [Versions](#versions).
 
 ### Many keys (Integrity)
 
