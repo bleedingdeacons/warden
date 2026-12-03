@@ -22,11 +22,12 @@ It exists because all three carried their own copy of this code, and the copies 
 | `KeyVerifier` | Checks a key against candidate hashes at a fixed cost: at least *n* `password_verify()` calls, real or padding, and no early exit on a match, so timing says nothing about whether a key exists or how many share a prefix. |
 | `PresentedKey` | The key a client sent: `Authorization: Bearer <key>`, else `X-API-Key`. |
 | `OncePerRequest` | Wraps a permission check so it runs once per request object, however many times WordPress asks. Pass it as the `permission_callback`. |
+| `FailureThrottle` | *From 1.1.* Bounds the Argon2id work one address can make a server do with wrong keys: counts failures per `REMOTE_ADDR` in a fixed window (20 per 15 minutes by default), in transients, and says when to refuse before verifying. Integrity's `PreAuthThrottle`, made general. |
 | `SingleKey\SingleKey` | One key guarding one endpoint: `generate()` (shown once, stored as a hash), `revoke()`, `verify()`. With no key issued, everything is refused. |
 | `SingleKey\SingleKeyStorage` | The interface a consumer's settings class implements to keep that key's hash, display prefix and creation time — in its own row, so adopting Warden moves no data. |
 | `SingleKey\SingleKeyAdminSection` | The key panel for a consumer's own admin page: which key is live, the new key shown once, Generate / Regenerate / Revoke. `register()` hooks its `admin-post.php` handlers; `render()` prints it. |
 
-What it deliberately does **not** ship: key tables, permissions, rate limits, IP allowlists, audit logging, or logging of any kind. A consumer with several keys of different reach — Integrity — keeps its own table and uses `KeyFormat`, `KeyHasher` and `KeyVerifier` directly. Warden returns verdicts; the consumer decides what to log.
+What it deliberately does **not** ship: key tables, permissions, rate limits on callers that hold a key, IP allowlists, audit logging, or logging of any kind. (`FailureThrottle` limits only *failed* checks — the work a stranger can cause — and leaves logging to the consumer: `penalise()` says which failure shut a client out, so that can be logged once.) A consumer with several keys of different reach — Integrity — keeps its own table and uses `KeyFormat`, `KeyHasher` and `KeyVerifier` directly. Warden returns verdicts; the consumer decides what to log.
 
 ## Using it
 
@@ -61,6 +62,29 @@ $section = new SingleKeyAdminSection($key, 'sentinel_mcp', admin_url('admin.php?
 $section->register();          // once, from the admin boot
 $section->render();            // where the panel belongs on the page
 ```
+
+### Throttling failures (1.1)
+
+```php
+use Warden\FailureThrottle;
+
+$throttle = new FailureThrottle('sentinel_mcp');   // names its transients
+$ip = FailureThrottle::clientIp();                 // REMOTE_ADDR only, never a forwarding header
+
+if ($throttle->isBlocked($ip)) {
+    // Before verifying: this is the work the throttle exists to save.
+    return new WP_Error('too_many_attempts', 'Too many failed attempts.', ['status' => 429]);
+}
+
+if (!$key->verify(PresentedKey::fromRequest($request))) {
+    if ($throttle->penalise($ip)) {
+        // This failure spent the budget: log it once, not every refusal after.
+    }
+    return new WP_Error('unauthorized', 'A valid API key is required.', ['status' => 401]);
+}
+```
+
+`retryAfter()` gives the seconds until the window turns, for a `Retry-After` header. A consumer that may load alongside Warden 1.0 checks `class_exists(FailureThrottle::class)` first — see [Versions](#versions).
 
 ### Many keys (Integrity)
 
