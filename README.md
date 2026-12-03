@@ -27,6 +27,10 @@ It exists because all three carried their own copy of this code, and the copies 
 | `SingleKey\SingleKeyStorage` | The interface a consumer's settings class implements to keep that key's hash, display prefix and creation time — in its own row, so adopting Warden moves no data. |
 | `SingleKey\KeyLifetime` | *From 1.2.* How long a single key stays valid after it is issued: 3 months by default, any number of months up to 120, or never (`0`). Applied to the key's stored creation time when checked, so changing it moves the expiry of the key already issued. |
 | `SingleKey\SingleKeyAdminSection` | The key panel for a consumer's own admin page: which key is live, the new key shown once, Generate / Regenerate / Revoke. `register()` hooks its `admin-post.php` handlers; `render()` prints it. |
+| `KeySet\KeySet` | *From 1.3.* Several labelled keys for one endpoint, each with its own auto-disable period (seconds; `0` never) and an on/off switch. `issue()` (shown once), `enable()` — which restarts the full period — `disable()`, `setAutoDisableAfter()`, `revoke()`, `verify()` (one Argon2id check, picked by display prefix), `touch()` for "last used", and `import()` to bring in an old single key. |
+| `KeySet\KeyRecord` | One stored key: id, label, hash, display prefix, created, period, when the running countdown ends, disabled, last used. `status($now)`: `active`, `disabled` or `timed_out`; `secondsLeft($now)`. |
+| `KeySet\KeySetStorage` | The interface a consumer's settings class implements to keep the records — a list of arrays in one field of its option. |
+| `KeySet\KeySetAdminSection` | The keys panel: a table with each key's status and time left, its period, Enable / Disable / Revoke, and a form to add a key with a label and a period. |
 
 What it deliberately does **not** ship: key tables, permissions, rate limits on callers that hold a key, IP allowlists, audit logging, or logging of any kind. (`FailureThrottle` limits only *failed* checks — the work a stranger can cause — and leaves logging to the consumer: `penalise()` says which failure shut a client out, so that can be logged once.) A consumer with several keys of different reach — Integrity — keeps its own table and uses `KeyFormat`, `KeyHasher` and `KeyVerifier` directly. Warden returns verdicts; the consumer decides what to log.
 
@@ -105,6 +109,35 @@ if ($key->verify($presented)) {
 ```
 
 `expiresAt($key->createdAt())` gives the expiry, `"Y-m-d H:i:s"` UTC, for the admin screen; `''` when keys never expire. It is a class of its own rather than a new parameter on `SingleKey`, so a consumer that may load alongside an older Warden checks `class_exists(KeyLifetime::class)` and knows whether expiry is enforced — see [Versions](#versions).
+
+### Several keys, each switching itself off (1.3)
+
+```php
+use Warden\KeyFormat;
+use Warden\KeySet\KeySet;
+use Warden\KeySet\KeySetAdminSection;
+
+$keys = new KeySet($settings, new KeyFormat('snt_'));   // $settings implements KeySetStorage
+
+// Verify first: one Argon2id check whatever is presented, and only someone
+// holding a key learns that it is switched off.
+$record = $keys->verify($presented);
+if ($record === null) {
+    return new WP_Error('unauthorized', 'Unauthorised.', ['status' => 401]);
+}
+if (!$record->isActive($keys->now())) {
+    return new WP_Error('key_disabled', 'This API key is disabled.', ['status' => 401]);
+}
+$keys->touch($record);
+return true;
+
+// On the admin page:
+$section = new KeySetAdminSection($keys, 'sentinel_mcp', admin_url('admin.php?page=sentinel-mcp'));
+$section->register();   // from admin boot
+$section->render();     // where the panel belongs
+```
+
+Each key counts down from when it was added or last enabled. When the period runs out the key is off (`timed_out`) and stays off until an administrator presses Enable, which starts the full period again; lengthening the period of a key that is already off does not bring it back. A consumer moving from `SingleKey` calls `import()` once with the old hash, display prefix and creation time; the imported key's countdown starts then, so the move never switches off a key that was working.
 
 ### Many keys (Integrity)
 
