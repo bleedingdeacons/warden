@@ -8,11 +8,12 @@ includes:
 
 parameters:
     level: 8
-    # Analyse across the supported range — 8.4 is the floor, 8.5 the
-    # ceiling CI also runs. A single pin proves one end only.
+    # Analyse as PHP 8.6, the declared floor and the one PHP CI runs. Without
+    # a pin PHPStan analyses using whatever PHP runs it, so a developer and
+    # CI disagree.
     phpVersion:
-        min: 80400
-        max: 80500
+        min: 80600
+        max: 80600
     # PHPDoc informs types but does not prove conditions: keys arrive from
     # HTTP headers and $_POST, which no annotation can guarantee.
     treatPhpDocTypesAsCertain: false
