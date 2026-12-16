@@ -16,7 +16,7 @@
         }
     ],
     "require": {
-        "php": ">=8.6"
+        "php": ">=8.5"
     },
     "require-dev": {
         "bleedingdeacons/wp-mocks": "^3.0",
