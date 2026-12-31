@@ -128,18 +128,57 @@ final class FailureThrottle
      * caller can log the moment a client is shut out once instead of logging
      * every refusal after it.
      *
-     * A read-then-write race can lose a concurrent increment. That allows a
-     * few extra attempts against the budget and changes nothing it defends.
+     * Every failure is counted, however many arrive together. Attempts that
+     * were already past isBlocked() when the budget ran out still finish.
      */
     public function penalise(string $clientIp): bool
     {
-        $count = $this->failures($clientIp) + 1;
-
         // The name carries the window, so the entry is only ever written in
         // the window it counts and expires by itself after it.
-        set_transient($this->transientName($clientIp), $count, $this->windowSeconds + 60);
+        return $this->hit($this->transientName($clientIp), $this->windowSeconds + 60) === $this->maxFailures;
+    }
 
-        return $count === $this->maxFailures;
+    /**
+     * Add one to a counter and return the new count, in a single step.
+     *
+     * Reading a transient and writing it back loses counts: requests that
+     * arrive together all read the same number. Here the object cache, or
+     * without one the database, does the adding. It is still an ordinary
+     * transient: get_transient() reads it, and WordPress clears it away.
+     *
+     * Returns 0, which refuses nobody, when the count could not be stored.
+     */
+    private function hit(string $bucket, int $ttl): int
+    {
+        if (wp_using_ext_object_cache()) {
+            wp_cache_add($bucket, 0, 'transient', $ttl);
+            return (int) wp_cache_incr($bucket, 1, 'transient');
+        }
+
+        global $wpdb;
+
+        $option = '_transient_' . $bucket;
+        $rows = $wpdb->query($wpdb->prepare(
+            "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, '1', 'no')
+            ON DUPLICATE KEY UPDATE option_value = LAST_INSERT_ID(option_value + 1)",
+            $option
+        ));
+
+        // What this request read before is out of date.
+        wp_cache_delete($option, 'options');
+        $missing = wp_cache_get('notoptions', 'options');
+        if (is_array($missing) && isset($missing[$option])) {
+            unset($missing[$option]);
+            wp_cache_set('notoptions', $missing, 'options');
+        }
+
+        // One row: this call created the counter. Two: it added to it.
+        if ($rows === 1) {
+            add_option('_transient_timeout_' . $bucket, (string) (time() + $ttl), '', false);
+            return 1;
+        }
+
+        return $rows === false ? 0 : (int) $wpdb->insert_id;
     }
 
     /**
