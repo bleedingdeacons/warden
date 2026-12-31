@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use BleedingDeacons\WpMocks\WpState;
 use Warden\FailureThrottle;
 
 function throttleAt(int &$now, string $name = 'test', int $max = 3, int $window = 900): FailureThrottle
@@ -89,7 +90,7 @@ describe('FailureThrottle', function () {
         $throttle = throttleAt($this->now);
         $throttle->penalise('203.0.113.7');
 
-        $names = array_keys(\BleedingDeacons\WpMocks\WpState::$transients);
+        $names = array_keys(WpState::$transients);
 
         expect($names)->toHaveCount(1)
             ->and($names[0])->toStartWith('warden_fail_test_')
@@ -135,5 +136,49 @@ describe('FailureThrottle', function () {
         } finally {
             unset($_SERVER['HTTP_X_FORWARDED_FOR']);
         }
+    });
+
+    /*
+     * Without an object cache the database does the counting.
+     */
+    describe('without an object cache', function () {
+        beforeEach(function () {
+            $GLOBALS['no_object_cache'] = true;
+            $this->realWpdb = $GLOBALS['wpdb'] ?? null;
+            $this->db = new \BleedingDeacons\WpMocks\Doubles\FakeWpdb();
+            $GLOBALS['wpdb'] = $this->db;
+        });
+
+        afterEach(function () {
+            unset($GLOBALS['no_object_cache']);
+            $GLOBALS['wpdb'] = $this->realWpdb;
+        });
+
+        it('has the database add to the count, and goes by what it answers', function (int|false $rows, int $count, bool $spent) {
+            $this->db->queryResult = $rows;
+            $this->db->insert_id = $count;
+
+            expect(throttleAt($this->now)->penalise('203.0.113.7'))->toBe($spent)
+                ->and($this->db->queries)->toHaveCount(1)
+                ->and($this->db->lastQuery())->toContain("'_transient_warden_fail_test_", 'LAST_INSERT_ID(option_value + 1)');
+        })->with([
+            'the first of all'      => [1, 3, false],
+            'the last of the budget' => [2, 3, true],
+            'one after'             => [2, 4, false],
+            'not stored'            => [false, 3, false],
+        ]);
+
+        it('forgets what this request had read of the count', function () {
+            $throttle = throttleAt($this->now);
+            $throttle->penalise('203.0.113.7');
+            $name = str_replace('_transient_timeout_', '_transient_', (string) array_key_first(WpState::$options));
+            wp_cache_set($name, '1', 'options');
+            wp_cache_set('notoptions', [$name => true, 'other' => true], 'options');
+
+            $throttle->penalise('203.0.113.7');
+
+            expect(wp_cache_get($name, 'options'))->toBeFalse()
+                ->and(wp_cache_get('notoptions', 'options'))->toBe(['other' => true]);
+        });
     });
 });
